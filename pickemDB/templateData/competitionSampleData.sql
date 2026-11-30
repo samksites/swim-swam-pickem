@@ -13,7 +13,7 @@ INSERT INTO Competitions (
 	gender,
 	meet_type
 ) VALUES
-('Summer Invitational', TIMESTAMP '2026-08-20 09:00:00', 'upcoming', TIMESTAMP '2026-08-23 08:00:00', 'B', 'SCY');
+('Summer Invitational', TIMESTAMP '2026-08-20 09:00:00' AT TIME ZONE 'America/New_York', 'upcoming', TIMESTAMP '2026-08-23 08:00:00' AT TIME ZONE 'America/New_York', 'B', 'SCY');
 
 INSERT INTO CompetitionDays (comp_id, day_title, day_order) VALUES
 (1, 'Day 1 - Preliminaries', 1),

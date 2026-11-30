@@ -30,9 +30,9 @@ inserted_competitions AS (
   SELECT
     title,
     NOW(),
-    entries_open,
+    entries_open AT TIME ZONE 'America/New_York',
     status,
-    starts_on,
+    starts_on AT TIME ZONE 'America/New_York',
     gender,
     meet_type
   FROM competitions_input

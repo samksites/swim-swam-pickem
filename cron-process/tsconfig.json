@@ -1,0 +1,10 @@
+{
+  "extends": "../swim-swam-server/tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "outDir": "../swim-swam-server/dist/cron-worker",
+    "typeRoots": ["../swim-swam-server/node_modules/@types"]
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["../swim-swam-server/node_modules"]
+}

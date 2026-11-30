@@ -2,6 +2,7 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { authApi } from '@/services/authApi';
 import { Button } from '@/components/ui/button';
+import HamburgerMenu from '@/components/ui/hamburgerMenu';
 
 declare global {
   interface Window {
@@ -67,7 +68,8 @@ const SignIn: React.FC = () => {
   }, [navigate]);
 
   return (
-    <main className='min-h-screen bg-slate-950 text-white flex items-center justify-center px-6'>
+    <main className='relative min-h-screen bg-slate-950 text-white flex items-center justify-center px-6'>
+      <HamburgerMenu />
       <section className='w-full max-w-md rounded-lg border border-slate-700 bg-slate-900 p-8 text-center shadow-xl'>
         <h1 className='text-3xl font-semibold'>Sign in</h1>
         <p className='mt-3 text-slate-300'>Use your Google account to save your picks and access your account.</p>

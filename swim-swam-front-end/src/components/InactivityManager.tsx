@@ -1,6 +1,6 @@
 import React from 'react';
-import { useNavigate } from 'react-router-dom';
-import { authApi } from '@/services/authApi';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { authApi, SESSION_EXPIRED_EVENT } from '@/services/authApi';
 import { useInactivityStore } from '@/stores/useInactivityStore';
 
 const INACTIVITY_INTERVAL_MS = 2 * 60 * 1000;
@@ -14,6 +14,7 @@ const formatCountdown = (seconds: number): string => {
 
 const InactivityManager: React.FC = () => {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [isLoggedIn, setIsLoggedIn] = React.useState(false);
   const [isSigningOut, setIsSigningOut] = React.useState(false);
   const hasActivityRef = React.useRef(false);
@@ -27,6 +28,8 @@ const InactivityManager: React.FC = () => {
 
   React.useEffect(() => {
     let isMounted = true;
+    const handleSessionExpired = () => { isMounted = false; };
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
 
     const checkSession = async () => {
       try {
@@ -40,8 +43,20 @@ const InactivityManager: React.FC = () => {
     void checkSession();
     return () => {
       isMounted = false;
+      window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
     };
-  }, []);
+  }, [pathname]);
+
+  React.useEffect(() => {
+    const handleSessionExpired = () => {
+      resetInactivity();
+      setIsLoggedIn(false);
+      navigate('/');
+    };
+
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+  }, [navigate, resetInactivity]);
 
   const isLoggedInRef = React.useRef(isLoggedIn);
   React.useEffect(() => {
@@ -102,7 +117,7 @@ const InactivityManager: React.FC = () => {
         resetInactivity();
         setIsLoggedIn(false);
         setIsSigningOut(false);
-        navigate('/sign-in');
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
       });
   }, [countdownSeconds, isSigningOut, navigate, resetInactivity, warningVisible]);
 

@@ -4,6 +4,7 @@ import { authApi } from '@/services/authApi';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import HamburgerMenu from '@/components/ui/hamburgerMenu';
 
 const SignUp: React.FC = () => {
   const navigate = useNavigate();
@@ -26,7 +27,8 @@ const SignUp: React.FC = () => {
   };
 
   return (
-    <main className='min-h-screen bg-slate-950 text-white flex items-center justify-center px-6'>
+    <main className='relative min-h-screen bg-slate-950 text-white flex items-center justify-center px-6'>
+      <HamburgerMenu />
       <section className='w-full max-w-md rounded-lg border border-slate-700 bg-slate-900 p-8 text-center shadow-xl'>
         <h1 className='text-3xl font-semibold'>Sign up</h1>
         <p className='mt-3 text-slate-300'>Create an account to save your picks.</p>

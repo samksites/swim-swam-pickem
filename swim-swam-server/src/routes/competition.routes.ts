@@ -3,6 +3,9 @@ import { CompetitionData } from '../models/competition.model';
 import competitionService, { CompetitionValidationError } from '../services/competition.service';
 import { logLevels } from '../services/logger';
 import { requireAdminWithUserId, extractUserId, requireAdmin } from '../middleware/auth.middleware';
+import { getSessionCookieValue, getSessionUser, getUserBySessionId } from '../services/auth.service';
+import { query } from '../services/dbService';
+import { competitionPageQueries } from '../sql/competitionPage.queries';
 
 const router = Router();
 
@@ -23,6 +26,54 @@ const toNullableNumber = (value: string | number | null | undefined): number | n
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 };
+
+const getAuthenticatedPublicUserId = async (req: Request): Promise<number | null> => {
+  const tokenUser = getSessionUser(req.headers.cookie);
+  const sessionCookieValue = tokenUser ? undefined : getSessionCookieValue(req.headers.cookie);
+  const sessionUser = tokenUser ?? (sessionCookieValue ? await getUserBySessionId(sessionCookieValue) : null);
+  if (!sessionUser) return null;
+
+  const publicUserId = Number(sessionUser.publicUserId);
+  return Number.isInteger(publicUserId) && publicUserId > 0 ? publicUserId : null;
+};
+
+// GET /api/competitions/search
+// Search published competitions without exposing incomplete drafts.
+router.get('/search', async (req: Request, res: Response) => {
+  const search = req.query.search;
+  const pageParam = req.query.page;
+  if ((search !== undefined && typeof search !== 'string') ||
+      (pageParam !== undefined && (typeof pageParam !== 'string' || !/^[1-9]\d*$/.test(pageParam)))) {
+    res.status(400).json({ success: false, message: 'Invalid search or page' });
+    return;
+  }
+  const page = pageParam === undefined ? 1 : Number(pageParam);
+  if (!Number.isSafeInteger(page) || page > 1000000) {
+    res.status(400).json({ success: false, message: 'Invalid page' });
+    return;
+  }
+
+  try {
+    const result = await competitionService.getCompetitionsByFilters({
+      statuses: ['upcoming', 'open', 'current', 'completed'],
+      search,
+      page,
+      pageSize: 10,
+    });
+    res.status(200).json({
+      success: true,
+      data: {
+        items: result.items.map(({ comp_id, title, status, starts_on }) => ({ comp_id, title, status, starts_on })),
+        totalPages: result.totalPages,
+      },
+    });
+  } catch (error) {
+    logLevels.error('Failed to search public competitions', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    res.status(500).json({ success: false, message: 'Failed to search competitions' });
+  }
+});
 
 // GET /api/competitions/live
 // Returns public active competitions for the home page
@@ -45,6 +96,99 @@ router.get('/live', async (_req: Request, res: Response) => {
       message: 'Failed to query live competitions',
       error: error instanceof Error ? error.message : 'Unknown error',
     });
+  }
+});
+
+// GET /api/competitions/home
+// Returns active public competitions and open competitions entered by the signed-in user.
+router.get('/home', async (req: Request, res: Response) => {
+  try {
+    const tokenUser = getSessionUser(req.headers.cookie);
+    const sessionCookieValue = tokenUser ? undefined : getSessionCookieValue(req.headers.cookie);
+    const sessionUser = tokenUser ?? (sessionCookieValue ? await getUserBySessionId(sessionCookieValue) : null);
+    const publicUserId = sessionUser ? Number(sessionUser.publicUserId) : undefined;
+    const data = await competitionService.getHomePageCompetitions(publicUserId);
+
+    res.status(200).json({
+      success: true,
+      message: 'Home page competitions retrieved successfully',
+      data,
+    });
+  } catch (error) {
+    logLevels.error('Failed to query home page competitions', {
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
+
+    res.status(500).json({
+      success: false,
+      message: 'Failed to query home page competitions',
+      error: error instanceof Error ? error.message : 'Unknown error',
+    });
+  }
+});
+
+router.get('/public/:id/overview', async (req: Request, res: Response) => {
+  try {
+    const competitionId = Number(req.params.id);
+    if (!Number.isInteger(competitionId) || competitionId <= 0) {
+      res.status(400).json({ success: false, message: 'Valid competition ID is required' });
+      return;
+    }
+
+    const publicUserId = await getAuthenticatedPublicUserId(req);
+    const competition = await query(competitionPageQueries.competition, [competitionId]);
+    if (competition.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Live or completed competition not found' });
+      return;
+    }
+    const leaderboard = await query(competitionPageQueries.leaderboard, [competitionId]);
+    const ownEntry = publicUserId === null
+      ? null
+      : leaderboard.rows.find((row) => row.public_user_id === publicUserId) ?? null;
+    const picks = ownEntry ? await query(competitionPageQueries.picks, [competitionId, ownEntry.user_competition_id]) : null;
+    res.status(200).json({
+      success: true,
+      data: {
+        competition: competition.rows[0],
+        signedIn: publicUserId !== null,
+        myEntry: ownEntry ? { user_competition_id: ownEntry.user_competition_id, total_score: ownEntry.total_score, rank: ownEntry.rank } : null,
+        picks: picks?.rows ?? [],
+        leaderboard: leaderboard.rows.map(({ user_competition_id, username, total_score, rank }) => ({ user_competition_id, username, total_score, rank })),
+      },
+    });
+  } catch (error) {
+    logLevels.error('Failed to load competition overview', {
+      competitionId: req.params.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    res.status(500).json({ success: false, message: 'Failed to load competition overview' });
+  }
+});
+
+router.get('/public/:id/entries/:entryId/picks', async (req: Request, res: Response) => {
+  try {
+    const competitionId = Number(req.params.id);
+    const entryId = Number(req.params.entryId);
+    if (!Number.isSafeInteger(competitionId) || competitionId <= 0 ||
+        !Number.isSafeInteger(entryId) || entryId <= 0) {
+      res.status(400).json({ success: false, message: 'Valid competition and entry IDs are required' });
+      return;
+    }
+
+    const entry = await query(competitionPageQueries.publicEntry, [competitionId, entryId]);
+    if (entry.rows.length === 0) {
+      res.status(404).json({ success: false, message: 'Entry in a live or completed competition not found' });
+      return;
+    }
+    const picks = await query(competitionPageQueries.picks, [competitionId, entryId]);
+    res.status(200).json({ success: true, data: { username: entry.rows[0].username, picks: picks.rows } });
+  } catch (error) {
+    logLevels.error('Failed to load public entry picks', {
+      competitionId: req.params.id,
+      entryId: req.params.entryId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    res.status(500).json({ success: false, message: 'Failed to load entry picks' });
   }
 });
 
@@ -114,10 +258,10 @@ router.get('/public/:id', async (req: Request, res: Response) => {
 
 // POST /api/competitions/public/:id/picks
 // Saves user picks for one competition using swimmer IDs.
-router.get('/public/:id/picks/:publicUserId', async (req: Request, res: Response) => {
+router.get('/public/:id/picks', async (req: Request, res: Response) => {
   try {
     const competitionId = Number(String(req.params.id ?? '').trim());
-    const publicUserId = Number(String(req.params.publicUserId ?? '').trim());
+    const publicUserId = await getAuthenticatedPublicUserId(req);
 
     if (!Number.isInteger(competitionId) || competitionId <= 0) {
       res.status(400).json({
@@ -127,10 +271,10 @@ router.get('/public/:id/picks/:publicUserId', async (req: Request, res: Response
       return;
     }
 
-    if (!Number.isInteger(publicUserId) || publicUserId <= 0) {
-      res.status(400).json({
+    if (publicUserId === null) {
+      res.status(401).json({
         success: false,
-        message: 'Valid publicUserId is required',
+        message: 'Sign in to view your saved picks',
       });
       return;
     }
@@ -146,7 +290,6 @@ router.get('/public/:id/picks/:publicUserId', async (req: Request, res: Response
 
     logLevels.error('Failed to load competition picks', {
       competitionId: req.params.id,
-      publicUserId: req.params.publicUserId,
       error: error instanceof Error ? error.message : 'Unknown error',
     });
 
@@ -206,11 +349,11 @@ router.post('/public/:id/picks', async (req: Request, res: Response) => {
       return;
     }
 
-    const publicUserId = Number(req.body?.publicUserId);
-    if (!Number.isInteger(publicUserId) || publicUserId <= 0) {
-      res.status(400).json({
+    const publicUserId = await getAuthenticatedPublicUserId(req);
+    if (publicUserId === null) {
+      res.status(401).json({
         success: false,
-        message: 'Valid publicUserId is required',
+        message: 'Sign in to save your picks',
       });
       return;
     }
@@ -224,6 +367,15 @@ router.post('/public/:id/picks', async (req: Request, res: Response) => {
       return;
     }
 
+    const picksStatus = Number(req.body?.picksStatus);
+    if (picksStatus !== -1 && picksStatus !== 1) {
+      res.status(400).json({
+        success: false,
+        message: 'picksStatus must be -1 or 1',
+      });
+      return;
+    }
+
     const picks = rawPicks.map((pick) => ({
       eventId: Number(pick.eventId),
       predictedWinnerId: toNullableNumber(pick.predictedWinnerId),
@@ -232,7 +384,7 @@ router.post('/public/:id/picks', async (req: Request, res: Response) => {
       predictedFourthId: toNullableNumber(pick.predictedFourthId),
     }));
 
-    const result = await competitionService.saveUserCompetitionPicks(publicUserId, competitionId, picks);
+    const result = await competitionService.saveUserCompetitionPicks(publicUserId, competitionId, picks, picksStatus);
 
     res.status(200).json({
       success: true,
@@ -244,7 +396,6 @@ router.post('/public/:id/picks', async (req: Request, res: Response) => {
 
     logLevels.error('Failed to save competition picks', {
       competitionId: req.params.id,
-      publicUserId: req.body?.publicUserId,
       error: error instanceof Error ? error.message : 'Unknown error',
     });
 
