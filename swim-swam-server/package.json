@@ -4,6 +4,10 @@
   "main": "index.js",
   "scripts": {
     "start": "node dist/index.js",
+    "build:worker": "tsc -p ../cron-process/tsconfig.json",
+    "worker": "node dist/cron-worker/cron-process/src/worker.js",
+    "worker:dev": "ts-node --project ../cron-process/tsconfig.json ../cron-process/src/worker.ts",
+    "test:maintenance": "npm run build:worker && node --test ../cron-process/tests/maintenance.test.js",
     "build": "tsc",
     "dev": "npx ts-node src/index.ts",
     "dev:watch": "nodemon src/index.ts",

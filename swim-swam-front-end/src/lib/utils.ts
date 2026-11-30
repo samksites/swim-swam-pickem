@@ -6,59 +6,27 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-const MS_IN_DAY = 24 * 60 * 60 * 1000;
-
-const parseIsoDateOnly = (value: string): Date | null => {
-  const candidate = String(value ?? '').trim();
-  const match = candidate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) {
-    return null;
+export const validateCompetitionDates = (startDate: string): { valid: boolean; message: string } => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(startDate);
+  if (match) {
+    const [, year, month, day, hour, minute] = match;
+    const date = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute)));
+    if (date.getUTCFullYear() === Number(year) && date.getUTCMonth() === Number(month) - 1 &&
+        date.getUTCDate() === Number(day) && date.getUTCHours() === Number(hour) &&
+        date.getUTCMinutes() === Number(minute)) return { valid: true, message: '' };
   }
-
-  const year = Number(match[1]);
-  const monthIndex = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  const parsed = new Date(Date.UTC(year, monthIndex, day));
-
-  if (
-    parsed.getUTCFullYear() !== year ||
-    parsed.getUTCMonth() !== monthIndex ||
-    parsed.getUTCDate() !== day
-  ) {
-    return null;
-  }
-
-  return parsed;
+  return { valid: false, message: 'Enter a valid competition start date and time in Eastern Time.' };
 };
 
-export const validateCompetitionDates = (
-  entriesCloseDate: string,
-  startDate: string,
-): { valid: boolean; message: string } => {
-  const entriesDate = parseIsoDateOnly(entriesCloseDate);
-  if (!entriesDate) {
-    return { valid: false, message: 'Competition entries close date must be a valid date (YYYY-MM-DD).' };
-  }
-
-  const competitionStartDate = parseIsoDateOnly(startDate);
-  if (!competitionStartDate) {
-    return { valid: false, message: 'Competition start date must be a valid date (YYYY-MM-DD).' };
-  }
-
-  const today = new Date();
-  const todayUtc = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
-  const earliestEntriesDate = new Date(todayUtc.getTime() + MS_IN_DAY);
-  const earliestStartDate = new Date(entriesDate.getTime() + MS_IN_DAY);
-
-  if (entriesDate.getTime() < earliestEntriesDate.getTime()) {
-    return { valid: false, message: 'Competition entries close date must be at least 1 day from today.' };
-  }
-
-  if (competitionStartDate.getTime() < earliestStartDate.getTime()) {
-    return { valid: false, message: 'Competition start date must be at least 1 day after entries close date.' };
-  }
-
-  return { valid: true, message: '' };
+export const formatCompetitionStart = (value?: string): string => {
+  if (!value) return 'Date unavailable';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Date unavailable';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date) + ' ET';
 };
 
 const checkCompetitionForSubmit = (swimMeet: MeetData) => {
@@ -84,12 +52,7 @@ const checkCompetitionForSubmit = (swimMeet: MeetData) => {
     return { valid: false, message: errorMessage };
   }
 
-  if (swimMeet.entriesCloseDate.trim() === "") {
-    errorMessage = 'Entries close date is required.';
-    return { valid: false, message: errorMessage };
-  }
-
-  const dateValidation = validateCompetitionDates(swimMeet.entriesCloseDate, swimMeet.startDate);
+  const dateValidation = validateCompetitionDates(swimMeet.startDate);
   if (!dateValidation.valid) {
     return { valid: false, message: dateValidation.message };
   }
@@ -136,7 +99,6 @@ export const convertMeetData = (meet: LoadedData) => {
     id: meet.id !== '-1' ? meet.id : "-1",
     daysTitle: meet.daysTitle,
     days: meet.days,
-    entriesCloseDate: meet.entriesCloseDate,
     startDate: meet.startDate,
     picksPerEvent: meet.picksPerEvent ?? 4,
     title: meet.title,

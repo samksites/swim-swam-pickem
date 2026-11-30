@@ -4,6 +4,7 @@ import { authApi } from '@/services/authApi';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import HamburgerMenu from '@/components/ui/hamburgerMenu';
 
 const SignInWithPassword: React.FC = () => {
   const navigate = useNavigate();
@@ -25,7 +26,8 @@ const SignInWithPassword: React.FC = () => {
   };
 
   return (
-    <main className='min-h-screen bg-slate-950 text-white flex items-center justify-center px-6'>
+    <main className='relative min-h-screen bg-slate-950 text-white flex items-center justify-center px-6'>
+      <HamburgerMenu />
       <section className='w-full max-w-md rounded-lg border border-slate-700 bg-slate-900 p-8 text-center shadow-xl'>
         <h1 className='text-3xl font-semibold'>Sign in with username and password</h1>
 

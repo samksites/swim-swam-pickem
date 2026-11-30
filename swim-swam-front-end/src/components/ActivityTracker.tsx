@@ -1,5 +1,5 @@
 import React from 'react';
-import { authApi } from '@/services/authApi';
+import { authApi, SESSION_EXPIRED_EVENT } from '@/services/authApi';
 
 type ActivityTrackerProps = {
   onSessionExpired?: () => void;
@@ -30,6 +30,7 @@ const ActivityTracker: React.FC<ActivityTrackerProps> = ({ onSessionExpired }) =
       hasActivity = false;
       void authApi.updateActivity().catch(() => {
         if (isMounted) onSessionExpiredRef.current?.();
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
       });
     }, ACTIVITY_INTERVAL_MS);
 

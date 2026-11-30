@@ -14,9 +14,8 @@ import {
 	type SavedCompetitionPick,
 } from '@/services/generalInfoApi';
 import React from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import ActivityTracker from '@/components/ActivityTracker';
-import { authApi, type AuthUser } from '@/services/authApi';
 
 const REQUIRED_SWIMMER_PICKS = 4;
 type CompletionState = 'none' | 'partial' | 'complete';
@@ -69,7 +68,6 @@ const getGlowClasses = (state: CompletionState): string => {
 };
 
 const EnterCompetition: React.FC = () => {
-	const navigate = useNavigate();
 	const { competitionId } = useParams();
 	const [competition, setCompetition] = React.useState<EntryCompetitionData | null>(null);
 	const [loadError, setLoadError] = React.useState<string>('');
@@ -85,22 +83,7 @@ const EnterCompetition: React.FC = () => {
 	const [isSaving, setIsSaving] = React.useState<boolean>(false);
 	const [isSaveSuccessFading, setIsSaveSuccessFading] = React.useState<boolean>(false);
 	const initialEventPicksRef = React.useRef<Record<string, string[]>>({});
-	const [currentUser, setCurrentUser] = React.useState<AuthUser | null>(null);
-
-	React.useEffect(() => {
-		const run = async () => {
-			try {
-				setCurrentUser(await authApi.getCurrentUser());
-			} catch {
-				setCurrentUser(null);
-			}
-		};
-
-		void run();
-	}, []);
-
 	const selectedCompetitionId = competitionId ?? '1';
-	const publicUserId = (import.meta.env.VITE_ADMIN_USER_ID as string | undefined)?.trim() ?? '';
 
 	React.useEffect(() => {
 		const run = async () => {
@@ -109,24 +92,19 @@ const EnterCompetition: React.FC = () => {
 				const data = await generalInfoApi.getCompetitionForEntry(selectedCompetitionId);
 				setCompetition(data);
 
-				if (publicUserId) {
-					const savedPicks = await generalInfoApi.getSavedCompetitionPicks(selectedCompetitionId, publicUserId);
-					const nextEventPicks = savedPicks.reduce<Record<string, string[]>>((accumulator, pick: SavedCompetitionPick) => {
-						accumulator[String(pick.eventId)] = normalizeSlots([
-							normalizeSavedSlot(pick.predictedWinnerId),
-							normalizeSavedSlot(pick.predictedSecondId),
-							normalizeSavedSlot(pick.predictedThirdId),
-							normalizeSavedSlot(pick.predictedFourthId),
-						]).map((slot, index) => index < data.picksPerEvent ? slot : '');
-						return accumulator;
-					}, {});
+				const savedPicks = await generalInfoApi.getSavedCompetitionPicks(selectedCompetitionId);
+				const nextEventPicks = savedPicks.reduce<Record<string, string[]>>((accumulator, pick: SavedCompetitionPick) => {
+					accumulator[String(pick.eventId)] = normalizeSlots([
+						normalizeSavedSlot(pick.predictedWinnerId),
+						normalizeSavedSlot(pick.predictedSecondId),
+						normalizeSavedSlot(pick.predictedThirdId),
+						normalizeSavedSlot(pick.predictedFourthId),
+					]).map((slot, index) => index < data.picksPerEvent ? slot : '');
+					return accumulator;
+				}, {});
 
-					setEventPicks(nextEventPicks);
-					initialEventPicksRef.current = nextEventPicks;
-				} else {
-					setEventPicks({});
-					initialEventPicksRef.current = {};
-				}
+				setEventPicks(nextEventPicks);
+				initialEventPicksRef.current = nextEventPicks;
 
 				setLoadError('');
 			} catch (error) {
@@ -141,7 +119,7 @@ const EnterCompetition: React.FC = () => {
 		};
 
 		void run();
-	}, [publicUserId, selectedCompetitionId]);
+	}, [selectedCompetitionId]);
 
 	React.useEffect(() => {
 		if (!saveSuccessMessage) {
@@ -270,12 +248,6 @@ const EnterCompetition: React.FC = () => {
 	const handleSaveEntries = React.useCallback(() => {
 		const allEvents = orderedDaysWithEvents.flatMap((day) => day.events);
 
-		if (!publicUserId) {
-			setSaveSuccessMessage('');
-			setSaveErrorMessage('Missing VITE_ADMIN_USER_ID. Set it in swim-swam-front-end/.env.local');
-			return;
-		}
-
 		const changedSlotsByEventId: Record<string, string[]> = {};
 		for (const event of allEvents) {
 			const currentSlots = normalizeSlots(getEventSlots(event.id));
@@ -302,6 +274,12 @@ const EnterCompetition: React.FC = () => {
 				predictedFourthId: (slots[3] ?? '').trim() || null,
 			};
 		});
+		const picksPerEvent = competition?.picksPerEvent ?? REQUIRED_SWIMMER_PICKS;
+		const picksStatus: -1 | 1 = allEvents.every((event) => {
+			const slots = normalizeSlots(getEventSlots(event.id));
+			const requiredPicks = Math.min(picksPerEvent, event.swimmers.length);
+			return slots.slice(0, requiredPicks).every((slot) => slot.trim() !== '');
+		}) ? 1 : -1;
 
 		const save = async () => {
 			try {
@@ -309,7 +287,7 @@ const EnterCompetition: React.FC = () => {
 				setSaveErrorMessage('');
 				setSaveSuccessMessage('');
 
-				const result = await generalInfoApi.saveCompetitionPicks(selectedCompetitionId, publicUserId, picksPayload);
+				const result = await generalInfoApi.saveCompetitionPicks(selectedCompetitionId, picksPayload, picksStatus);
 				setSaveSuccessMessage(`Saved ${result.savedCount} event picks.`);
 				initialEventPicksRef.current = {
 					...initialEventPicksRef.current,
@@ -324,7 +302,7 @@ const EnterCompetition: React.FC = () => {
 		};
 
 		void save();
-	}, [getEventSlots, orderedDaysWithEvents, publicUserId, selectedCompetitionId]);
+	}, [competition?.picksPerEvent, getEventSlots, orderedDaysWithEvents, selectedCompetitionId]);
 
 	const renderEventPicker = (event: EntryCompetitionEvent) => {
 		const slots = getEventSlots(event.id);
@@ -406,36 +384,7 @@ const EnterCompetition: React.FC = () => {
 	return (
 		<div className='relative min-h-screen w-full bg-slate-950 text-white'>
 			<ActivityTracker />
-			<HamburgerMenu>
-				<Button
-					type='button'
-					variant='ghost'
-					className='justify-start text-white hover:bg-slate-800 cursor-pointer'
-					onClick={() => navigate('/')}
-				>
-					Home
-				</Button>
-				{currentUser ? (
-					<Button
-						type='button'
-						variant='ghost'
-						className='justify-start text-white hover:bg-slate-800 cursor-pointer'
-						onClick={() => navigate('/user-settings')}
-					>
-						User settings
-					</Button>
-				) : null}
-				{currentUser?.isAdmin ? (
-					<Button
-						type='button'
-						variant='ghost'
-						className='justify-start text-white hover:bg-slate-800 cursor-pointer'
-						onClick={() => navigate('/adminPage')}
-					>
-						Admin seetings
-					</Button>
-				) : null}
-			</HamburgerMenu>
+			<HamburgerMenu />
 
 			<div className='w-full pt-8 text-center px-6'>
 				<h1 className='text-4xl font-semibold'>{competition?.title ?? 'Enter competition picks'}</h1>

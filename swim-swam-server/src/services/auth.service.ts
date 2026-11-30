@@ -50,6 +50,8 @@ export type AuthUser = {
   email: string;
   createdOn: string;
   isAdmin: boolean;
+  usernameChangeLocked: boolean;
+  banned: boolean;
 };
 
 type SessionPayload = AuthUser & {
@@ -104,6 +106,8 @@ const verifySessionToken = (token: string): AuthUser | null => {
       email: payload.email,
       createdOn: payload.createdOn,
       isAdmin: payload.isAdmin,
+      usernameChangeLocked: Boolean(payload.usernameChangeLocked),
+      banned: Boolean(payload.banned),
     };
   } catch {
     return null;
@@ -118,26 +122,29 @@ const createUsername = (profile: GoogleProfile): string => {
 
 const getOrCreateUser = async (profile: GoogleProfile): Promise<AuthUser> => {
   const existing = await query(
-    'SELECT public_user_id, username, email, created_on, admin FROM swimswam_user WHERE google_sub = $1',
+    'SELECT public_user_id, username, email, created_on, admin, username_change_locked, banned FROM swimswam_user WHERE google_sub = $1',
     [profile.googleSub],
   );
   const existingUser = existing.rows[0];
   if (existingUser) {
+    if (existingUser.banned) throw new SignInError('This account is banned');
     return {
       publicUserId: String(existingUser.public_user_id),
       username: String(existingUser.username),
       email: String(existingUser.email),
       createdOn: new Date(existingUser.created_on).toISOString(),
       isAdmin: Boolean(existingUser.admin),
+      usernameChangeLocked: Boolean(existingUser.username_change_locked),
+      banned: Boolean(existingUser.banned),
     };
   }
 
   const username = createUsername(profile);
   const created = await query(
-    `INSERT INTO swimswam_user (public_user_id, username, email, admin, google_sub)
-     SELECT COALESCE(MAX(public_user_id), 1000) + 1, $1, $2, false, $3
+    `INSERT INTO swimswam_user (public_user_id, username, email, admin, google_sub, username_change_locked, banned)
+     SELECT COALESCE(MAX(public_user_id), 1000) + 1, $1, $2, false, $3, false, false
      FROM swimswam_user
-    RETURNING public_user_id, username, email, created_on, admin`,
+    RETURNING public_user_id, username, email, created_on, admin, username_change_locked, banned`,
     [username, profile.email, profile.googleSub],
   );
   const createdUser = created.rows[0];
@@ -147,10 +154,12 @@ const getOrCreateUser = async (profile: GoogleProfile): Promise<AuthUser> => {
     email: String(createdUser.email),
     createdOn: new Date(createdUser.created_on).toISOString(),
     isAdmin: Boolean(createdUser.admin),
+    usernameChangeLocked: Boolean(createdUser.username_change_locked),
+    banned: Boolean(createdUser.banned),
   };
 };
 
-export const signUpWithPassword = async (profile: SignUpProfile): Promise<{ user: AuthUser; token: string }> => {
+export const signUpWithPassword = async (profile: SignUpProfile): Promise<{ user: AuthUser; sessionId: string }> => {
   const existing = await query(
     'SELECT username, email FROM swimswam_user WHERE username = $1 OR email = $2',
     [profile.username, profile.email],
@@ -163,10 +172,10 @@ export const signUpWithPassword = async (profile: SignUpProfile): Promise<{ user
 
   const hashedPassword = await bcrypt.hash(profile.password, BCRYPT_SALT_ROUNDS);
   const created = await query(
-    `INSERT INTO swimswam_user (public_user_id, username, email, admin, hashed_password)
-     SELECT COALESCE(MAX(public_user_id), 1000) + 1, $1, $2, false, $3
+    `INSERT INTO swimswam_user (public_user_id, username, email, admin, hashed_password, username_change_locked, banned)
+     SELECT COALESCE(MAX(public_user_id), 1000) + 1, $1, $2, false, $3, false, false
      FROM swimswam_user
-    RETURNING public_user_id, username, email, created_on, admin`,
+    RETURNING public_user_id, username, email, created_on, admin, username_change_locked, banned`,
     [profile.username, profile.email, hashedPassword],
   );
   const createdUser = created.rows[0];
@@ -176,8 +185,11 @@ export const signUpWithPassword = async (profile: SignUpProfile): Promise<{ user
     email: String(createdUser.email),
     createdOn: new Date(createdUser.created_on).toISOString(),
     isAdmin: Boolean(createdUser.admin),
+    usernameChangeLocked: Boolean(createdUser.username_change_locked),
+    banned: Boolean(createdUser.banned),
   };
-  return { user, token: createSessionToken(user) };
+  const sessionId = await createSignedInSession(user.username);
+  return { user, sessionId };
 };
 
 const SESSION_ID_LENGTH_BYTES = 5; // produces a 10-character hex string
@@ -210,11 +222,11 @@ const createSignedInSession = async (username: string): Promise<string> => {
 
 export const signInWithPassword = async (username: string, password: string): Promise<{ user: AuthUser; sessionId: string }> => {
   const existing = await query(
-    'SELECT public_user_id, username, email, created_on, admin, hashed_password FROM swimswam_user WHERE username = $1',
+    'SELECT public_user_id, username, email, created_on, admin, hashed_password, username_change_locked, banned FROM swimswam_user WHERE username = $1',
     [username],
   );
   const existingUser = existing.rows[0];
-  if (!existingUser || !existingUser.hashed_password) {
+  if (!existingUser || !existingUser.hashed_password || existingUser.banned) {
     throw new SignInError('Invalid username or password');
   }
 
@@ -231,6 +243,8 @@ export const signInWithPassword = async (username: string, password: string): Pr
     email: String(existingUser.email),
     createdOn: new Date(existingUser.created_on).toISOString(),
     isAdmin: Boolean(existingUser.admin),
+    usernameChangeLocked: Boolean(existingUser.username_change_locked),
+    banned: Boolean(existingUser.banned),
   };
   return { user, sessionId };
 };
@@ -282,10 +296,14 @@ export const updateSignedInSessionActivity = async (sessionId: string): Promise<
   return result.rowCount === 1;
 };
 
-export const updateUsername = async (currentUsername: string, newUsername: string): Promise<AuthUser> => {
-  if (profanityMatcher.hasMatch(newUsername)) {
+export const validateUsername = (username: string): void => {
+  if (profanityMatcher.hasMatch(username)) {
     throw new UpdateUsernameError('Username contains offensive words please use a diffrent username');
   }
+};
+
+export const updateUsername = async (currentUsername: string, newUsername: string): Promise<AuthUser> => {
+  validateUsername(newUsername);
 
   const existing = await query(
     'SELECT username FROM swimswam_user WHERE username = $1',
@@ -297,7 +315,7 @@ export const updateUsername = async (currentUsername: string, newUsername: strin
 
   const updated = await query(
     `UPDATE swimswam_user SET username = $1 WHERE username = $2
-    RETURNING public_user_id, username, email, created_on, admin`,
+    RETURNING public_user_id, username, email, created_on, admin, username_change_locked, banned`,
     [newUsername, currentUsername],
   );
   const updatedUser = updated.rows[0];
@@ -311,15 +329,18 @@ export const updateUsername = async (currentUsername: string, newUsername: strin
     email: String(updatedUser.email),
     createdOn: new Date(updatedUser.created_on).toISOString(),
     isAdmin: Boolean(updatedUser.admin),
+    usernameChangeLocked: Boolean(updatedUser.username_change_locked),
+    banned: Boolean(updatedUser.banned),
   };
 };
 
 export const getUserBySessionId = async (sessionId: string): Promise<AuthUser | null> => {
   const result = await query(
-    `SELECT u.public_user_id, u.username, u.email, u.created_on, u.admin
+    `SELECT u.public_user_id, u.username, u.email, u.created_on, u.admin,
+            u.username_change_locked, u.banned
      FROM signed_in_user s
      JOIN swimswam_user u ON u.username = s.username
-     WHERE s.session_id = $1`,
+     WHERE s.session_id = $1 AND u.banned = false`,
     [sessionId],
   );
   const row = result.rows[0];
@@ -330,6 +351,8 @@ export const getUserBySessionId = async (sessionId: string): Promise<AuthUser | 
     email: String(row.email),
     createdOn: new Date(row.created_on).toISOString(),
     isAdmin: Boolean(row.admin),
+    usernameChangeLocked: Boolean(row.username_change_locked),
+    banned: Boolean(row.banned),
   };
 };
 

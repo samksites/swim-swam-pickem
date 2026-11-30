@@ -45,6 +45,10 @@ export async function getClient() {
   return await pool.connect();
 }
 
+export async function closePool() {
+  await pool.end();
+}
+
 /**
  * Releases a client back to the pool
  * @param client - the database client
@@ -89,6 +93,5 @@ export async function commit(client: any) {
 export async function rollback(client: any) {
   await client.query('ROLLBACK');
 }
-
 
 

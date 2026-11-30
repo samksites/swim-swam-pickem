@@ -4,6 +4,25 @@ export type AuthUser = {
   email: string;
   createdOn: string;
   isAdmin: boolean;
+  usernameChangeLocked: boolean;
+  banned: boolean;
+};
+
+export type UserPageData = {
+  stats: {
+    created_on: string;
+    total_points_scored: string;
+    competitions_entered: string;
+    highest_rank: string | null;
+  };
+  competitions: Array<{
+    comp_id: number;
+    user_competition_id: number;
+    title: string;
+    status: 'incomplete' | 'upcoming' | 'open' | 'current' | 'completed';
+    starts_on: string;
+    total_score: number | null;
+  }>;
 };
 
 type AuthResponse<T> = {
@@ -11,6 +30,8 @@ type AuthResponse<T> = {
   message?: string;
   data: T;
 };
+
+export const SESSION_EXPIRED_EVENT = 'session-expired';
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
 const AUTH_API_URL = `${API_BASE_URL}/api/auth`;
@@ -24,6 +45,12 @@ const parseResponse = async <T,>(response: Response): Promise<AuthResponse<T>> =
 };
 
 export const authApi = {
+  getUserPage: async (): Promise<UserPageData> => {
+    const response = await fetch(`${AUTH_API_URL}/profile`, { credentials: 'include' });
+    const payload = await parseResponse<UserPageData>(response);
+    return payload.data;
+  },
+
   getCurrentUser: async (): Promise<AuthUser | null> => {
     const response = await fetch(`${AUTH_API_URL}/me`, { credentials: 'include' });
     const payload = await parseResponse<AuthUser | null>(response);

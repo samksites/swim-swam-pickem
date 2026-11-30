@@ -12,6 +12,11 @@
             "approve": true,
             "matchCommandLine": true
         },
-        "npx tsc": true
+        "npx tsc": true,
+        "npm run dev": true,
+        "/^cd /Users/samkettlewell-sites/Dropbox/Mac/Desktop/home/coding/swim-swam-pickem/swim-swam-front-end/src/pages && python3 - <<'E'\nimport re\np='AdminCompetitionResults\\.tsx'\ns=open\\(p\\)\\.read\\(\\)\ns=s\\.replace\\(\"  const \\[submittedEventIds, setSubmittedEventIds\\] = React\\.useState<Set<string>>\\(new Set\\(\\)\\);\\\\n\",\"\"\\)\ns=s\\.replace\\(\"        setSubmittedEventIds\\(new Set\\(\\(data\\.results \\?\\? \\[\\]\\)\\.map\\(\\(result\\) => String\\(result\\.eventId\\)\\)\\)\\);\\\\n\",\"\"\\)\ns=s\\.replace\\(\"      setSubmittedEventIds\\(\\(previous\\) => new Set\\(\\[\\.\\.\\.previous, \\.\\.\\.dirtyEventIds\\]\\)\\);\\\\n\",\"\"\\)\na=s\\.index\\(\"  const getEventStatusClass\"\\)\nb=s\\.index\\(\"  return \\(\\\\n    <div className='relative\"\\)\nnew='''  const RED = 'border-red-400/80 shadow-\\[0_0_14px_rgba\\(248,113,113,0\\.35\\)\\]';\n  const YELLOW = 'border-yellow-300/80 shadow-\\[0_0_14px_rgba\\(250,204,21,0\\.35\\)\\]';\n  const GREEN = 'border-green-300/80 shadow-\\[0_0_14px_rgba\\(74,222,128,0\\.35\\)\\]';\n\n  const getEventStatus = \\(event: CompetitionResultsEvent\\): 'empty' \\| 'partial' \\| 'complete' => \\{\n    const filled = \\(rowsByEvent\\[event\\.id\\] \\?\\? \\[\\]\\)\\.filter\\(\\(row\\) => row\\.swimmerId !== ''\\)\\.length;\n    if \\(filled === 0\\) return 'empty';\n    return filled < Math\\.min\\(pickCount, event\\.swimmers\\.length\\) \\|\\| dirtyEventIds\\.has\\(event\\.id\\) \\? 'partial' : 'complete';\n  \\};\n\n  const getEventStatusClass = \\(event: CompetitionResultsEvent\\) => \\{\n    const status = getEventStatus\\(event\\);\n    return status === 'complete' \\? GREEN : status === 'partial' \\? YELLOW : RED;\n  \\};\n\n  const getDayStatusClass = \\(day: CompetitionResultsDay\\) => \\{\n    if \\(day\\.events\\.length === 0\\) return 'border-slate-700';\n    const statuses = day\\.events\\.map\\(getEventStatus\\);\n    if \\(statuses\\.every\\(\\(status\\) => status === 'complete'\\)\\) return GREEN;\n    if \\(statuses\\.every\\(\\(status\\) => status === 'empty'\\)\\) return RED;\n    return YELLOW;\n  \\};\n\n'''\ns=s\\[:a\\]\\+new\\+s\\[b:\\]\nopen\\(p,'w'\\)\\.write\\(s\\)\nE\ngrep -n \"getEventStatusClass\\\\\\|submittedEventIds\" AdminCompetitionResults\\.tsx$/": {
+            "approve": true,
+            "matchCommandLine": true
+        }
     }
 }

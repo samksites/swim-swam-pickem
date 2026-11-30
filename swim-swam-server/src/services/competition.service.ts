@@ -6,8 +6,7 @@ import { userQueries } from '../sql/user.queries';
 import { getClient, query } from './dbService';
 import { CompetitionData } from '../models/competition.model';
 import { logLevels } from './logger';
-
-const MS_IN_DAY = 24 * 60 * 60 * 1000;
+import { formatEasternDateTime, parseEasternDateTime } from '../utils/easternTime';
 
 export class CompetitionValidationError extends Error {
   constructor(message: string) {
@@ -45,6 +44,13 @@ type UserEventPickInput = {
 type SaveUserPicksResult = {
   userCompetitionId: number;
   savedCount: number;
+};
+
+export type CompetitionResultUpdate = {
+  eventId: number;
+  swimmerId: number;
+  placeFinish: number | null;
+  position: number | null;
 };
 
 type StoredUserEventPickRow = {
@@ -90,9 +96,9 @@ interface PersistedCompetition {
 interface CompetitionFullRow {
   comp_id: number;
   title: string;
-  entries_open: string | null;
+  entries_open: Date;
   status: CompetitionStatus;
-  starts_on: string | null;
+  starts_on: Date;
   gender: CompetitionGender;
   meet_type: MeetType;
   picks_per_event: number;
@@ -166,97 +172,16 @@ const mapDbTypeToFrontend = (type: MeetType): 'scy' | 'scm' | 'lcm' => {
   return 'scy';
 };
 
-const parseIsoDateOnly = (value: string): Date | null => {
-  const candidate = String(value ?? '').trim();
-  const match = candidate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!match) {
-    return null;
-  }
-
-  const year = Number(match[1]);
-  const monthIndex = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  const parsed = new Date(Date.UTC(year, monthIndex, day));
-
-  if (
-    parsed.getUTCFullYear() !== year ||
-    parsed.getUTCMonth() !== monthIndex ||
-    parsed.getUTCDate() !== day
-  ) {
-    return null;
-  }
-
-  return parsed;
-};
-
-const formatIsoDateOnly = (value: Date): string => {
-  return value.toISOString().slice(0, 10);
-};
-
-const addDaysUtc = (value: Date, days: number): Date => {
-  return new Date(value.getTime() + days * MS_IN_DAY);
-};
-
-const getTodayUtcDateOnly = (): Date => {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-};
-
-const normalizeDbCompetitionDatesForEditor = (
-  status: CompetitionStatus,
-  entriesOpenRaw: string | null,
-  startsOnRaw: string | null,
-): { entriesOpen: string; startsOn: string } => {
-  let entriesDate = parseIsoDateOnly(entriesOpenRaw ?? '');
-  let startsOnDate = parseIsoDateOnly(startsOnRaw ?? '');
-
-  if (status === 'incomplete') {
-    const todayUtc = getTodayUtcDateOnly();
-    const tomorrowUtc = addDaysUtc(todayUtc, 1);
-
-    if (!entriesDate || entriesDate.getTime() <= todayUtc.getTime()) {
-      entriesDate = tomorrowUtc;
-    }
-
-    if (!startsOnDate || startsOnDate.getTime() < entriesDate.getTime()) {
-      startsOnDate = addDaysUtc(entriesDate, 1);
-    }
-  }
-
-  return {
-    entriesOpen: entriesDate ? formatIsoDateOnly(entriesDate) : (entriesOpenRaw ?? ''),
-    startsOn: startsOnDate ? formatIsoDateOnly(startsOnDate) : (startsOnRaw ?? ''),
-  };
-};
-
-const validateCompetitionDates = (entriesCloseDate: string, startDate: string): void => {
-  const entriesDate = parseIsoDateOnly(entriesCloseDate);
-  if (!entriesDate) {
-    throw new CompetitionValidationError('Competition entries close date must be a valid date (YYYY-MM-DD).');
-  }
-
-  const competitionStartDate = parseIsoDateOnly(startDate);
-  if (!competitionStartDate) {
-    throw new CompetitionValidationError('Competition start date must be a valid date (YYYY-MM-DD).');
-  }
-
-  const now = new Date();
-  const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const earliestEntriesDate = new Date(todayUtc.getTime() + MS_IN_DAY);
-  const earliestStartDate = new Date(entriesDate.getTime() + MS_IN_DAY);
-
-  if (entriesDate.getTime() < earliestEntriesDate.getTime()) {
-    throw new CompetitionValidationError('Competition entries close date must be at least 1 day from today.');
-  }
-
-  if (competitionStartDate.getTime() < earliestStartDate.getTime()) {
-    throw new CompetitionValidationError('Competition start date must be at least 1 day after entries close date.');
-  }
-};
-
 const normalizeCompetition = (input: CompetitionData): PersistedCompetition => {
-  const entriesOpen = input.entries_open ?? input.entriesCloseDate ?? '';
-  const startsOn = input.starts_on ?? input.startDate ?? '';
+  let start: Date;
+  try {
+    start = parseEasternDateTime(input.startDate ?? input.starts_on ?? '');
+  } catch (error) {
+    throw new CompetitionValidationError(error instanceof Error ? error.message : 'Invalid competition start date and time.');
+  }
+  if (start.getTime() <= Date.now()) {
+    throw new CompetitionValidationError('Competition start date and time must be in the future.');
+  }
   const meetType = input.meet_type ?? input.type;
   const picksPerEvent = input.picks_per_event ?? input.picksPerEvent ?? 4;
 
@@ -300,9 +225,9 @@ const normalizeCompetition = (input: CompetitionData): PersistedCompetition => {
 
   return {
     title: input.title,
-    entries_open: entriesOpen,
+    entries_open: new Date().toISOString(),
     status: mapStatus(input.status),
-    starts_on: startsOn,
+    starts_on: start.toISOString(),
     gender: mapGender(input.gender),
     meet_type: mapMeetType(meetType),
     picks_per_event: picksPerEvent,
@@ -372,11 +297,6 @@ export class CompetitionService {
       }
 
       const firstRow = rows[0];
-      const normalizedDates = normalizeDbCompetitionDatesForEditor(
-        firstRow.status,
-        firstRow.entries_open,
-        firstRow.starts_on,
-      );
       const daysMap = new Map<number, CompetitionData['days'][number]>();
       const eventsMap = new Map<string, CompetitionData['days'][number]['events'][number]>();
 
@@ -438,11 +358,10 @@ export class CompetitionService {
         id: String(firstRow.comp_id),
         comp_id: String(firstRow.comp_id),
         title: firstRow.title,
-        entriesCloseDate: normalizedDates.entriesOpen,
-        entries_open: normalizedDates.entriesOpen,
+        entries_open: firstRow.entries_open.toISOString(),
         status: firstRow.status,
-        startDate: normalizedDates.startsOn,
-        starts_on: normalizedDates.startsOn,
+        startDate: formatEasternDateTime(firstRow.starts_on),
+        starts_on: firstRow.starts_on.toISOString(),
         gender: mapDbGenderToFrontend(firstRow.gender),
         type: mapDbTypeToFrontend(firstRow.meet_type),
         meet_type: firstRow.meet_type,
@@ -488,6 +407,22 @@ export class CompetitionService {
       return result.rows;
     } catch (error) {
       throw new Error(`Failed to get public active competitions: ${error}`);
+    }
+  }
+
+  async getHomePageCompetitions(publicUserId?: number) {
+    try {
+      const activeCompetitionsResult = await query(queryCompetitionInfoUsers.getActiveCompetitions);
+      const enteredOpenCompetitionsResult = publicUserId
+        ? await query(competitionQueries.getOpenCompetitionsEnteredByUser, [publicUserId])
+        : { rows: [] };
+
+      return {
+        competitions: activeCompetitionsResult.rows,
+        enteredOpenCompetitions: enteredOpenCompetitionsResult.rows,
+      };
+    } catch (error) {
+      throw new Error(`Failed to get home page competitions: ${error}`);
     }
   }
 
@@ -543,6 +478,156 @@ export class CompetitionService {
     }
   }
 
+    async completeCompetition(competitionId: number): Promise<void> {
+    if (!Number.isInteger(competitionId) || competitionId <= 0) {
+      throw new CompetitionValidationError('A valid competition ID is required.');
+    }
+    const client = await getClient();
+    try {
+      await client.query('BEGIN');
+      const competition = await client.query(queryCompetitionInfoUsers.getCompetitionById, [competitionId]);
+      if (competition.rows.length === 0) {
+        throw new CompetitionValidationError('Competition not found.');
+      }
+      const incomplete = await client.query(competitionQueries.getIncompleteResultEvents, [competitionId]);
+      if (incomplete.rows.length > 0) {
+        throw new CompetitionValidationError(`${incomplete.rows.length} event(s) still need results before the competition can be completed.`);
+      }
+      await client.query(competitionQueries.completeCompetition, [competitionId]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error instanceof CompetitionValidationError) throw error;
+      throw new Error(`Failed to complete competition: ${error}`);
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Saved results for a competition, keyed by event, from the Results table.
+   */
+  async getSavedCompetitionResults(competitionId: number): Promise<Array<{ eventId: number; entries: Array<{ place: number; swimmerId: number }> }>> {
+    const result = await query(competitionQueries.getResultsByCompetition, [competitionId]);
+
+    return result.rows.map((row: Record<string, number | null>) => ({
+      eventId: Number(row.event_id),
+      entries: [1, 2, 3, 4]
+        .filter((slot) => row[`result_${slot}`] != null && row[`swimmer_id_${slot}`] != null)
+        .map((slot) => ({ place: Number(row[`result_${slot}`]), swimmerId: Number(row[`swimmer_id_${slot}`]) })),
+    }));
+  }
+
+  /**
+   * Save swimmer finish places for one competition. A null place is stored after
+   * the competition's configured pick slots because place_finish is non-null.
+   */
+  async updateCompetitionResults(competitionId: number, results: CompetitionResultUpdate[]): Promise<number> {
+    if (!Number.isInteger(competitionId) || competitionId <= 0) {
+      throw new CompetitionValidationError('A valid competition ID is required.');
+    }
+
+    if (!Array.isArray(results)) {
+      throw new CompetitionValidationError('Competition results must be an array.');
+    }
+
+    const client = await getClient();
+    try {
+      await client.query('BEGIN');
+
+      const competitionResult = await client.query(queryCompetitionInfoUsers.getCompetitionById, [competitionId]);
+      if (competitionResult.rows.length === 0) {
+        throw new CompetitionValidationError('Competition not found.');
+      }
+      if (competitionResult.rows[0].status === 'completed') {
+        throw new CompetitionValidationError('This competition is completed and can no longer be changed.');
+      }
+      const picksPerEvent = Number(competitionResult.rows[0].picks_per_event ?? 4);
+      const updatedSwimmerIds = new Set<number>();
+      const slotsByEvent = new Map<number, Array<{ place: number; swimmerId: number } | null>>();
+
+      for (const result of results) {
+        if (!Number.isInteger(result.eventId) || result.eventId <= 0 || !Number.isInteger(result.swimmerId) || result.swimmerId <= 0) {
+          throw new CompetitionValidationError('Each result must include valid event and swimmer IDs.');
+        }
+        if (result.placeFinish !== null && (!Number.isInteger(result.placeFinish) || result.placeFinish < 1 || result.placeFinish > picksPerEvent)) {
+          throw new CompetitionValidationError(`Place must be between 1 and ${picksPerEvent}, or unplaced.`);
+        }
+        if (updatedSwimmerIds.has(result.swimmerId)) {
+          throw new CompetitionValidationError(`Swimmer ${result.swimmerId} appears more than once in the results.`);
+        }
+        updatedSwimmerIds.add(result.swimmerId);
+
+        const updateResult = await client.query(competitionQueries.updateCompetitionSwimmerPlace, [
+          result.swimmerId,
+          result.eventId,
+          result.placeFinish ?? picksPerEvent + 1,
+          competitionId,
+        ]);
+        if (updateResult.rowCount !== 1) {
+          throw new CompetitionValidationError(`Swimmer ${result.swimmerId} does not belong to event ${result.eventId} in this competition.`);
+        }
+
+        const eventSlots = slotsByEvent.get(result.eventId) ?? [null, null, null, null];
+        if (result.placeFinish !== null) {
+          const slotIndex = Number(result.position) - 1;
+          if (!Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= picksPerEvent) {
+            throw new CompetitionValidationError(`Row position must be between 1 and ${picksPerEvent}.`);
+          }
+          if (eventSlots[slotIndex] !== null) {
+            throw new CompetitionValidationError(`Row ${slotIndex + 1} is used more than once in event ${result.eventId}.`);
+          }
+          eventSlots[slotIndex] = { place: result.placeFinish, swimmerId: result.swimmerId };
+        }
+        slotsByEvent.set(result.eventId, eventSlots);
+      }
+
+      // Take back points awarded by the previously saved results of only the events being changed.
+      const changedEventIds = [...slotsByEvent.keys()];
+      await client.query(competitionQueries.adjustScoresForEvents, [competitionId, changedEventIds, -1]);
+
+      for (const [eventId, eventSlots] of slotsByEvent) {
+        let previousPlace = 0;
+        let hasGap = false;
+        for (const slot of eventSlots) {
+          if (!slot) {
+            hasGap = true;
+            continue;
+          }
+          if (hasGap) {
+            throw new CompetitionValidationError(`Results for event ${eventId} must be entered from the top row without gaps.`);
+          }
+          if (previousPlace === 0 && slot.place !== 1) {
+            throw new CompetitionValidationError(`The first row for event ${eventId} must be place 1.`);
+          }
+          if (slot.place < previousPlace || slot.place > previousPlace + 1) {
+            throw new CompetitionValidationError(`Places for event ${eventId} must stay the same or go up by one from each row to the next.`);
+          }
+          previousPlace = slot.place;
+        }
+
+        await client.query(competitionQueries.upsertCompetitionResults, [
+          competitionId,
+          eventId,
+          ...eventSlots.flatMap((slot) => [slot?.place ?? null, slot?.swimmerId ?? null]),
+        ]);
+      }
+
+      await client.query(competitionQueries.adjustScoresForEvents, [competitionId, changedEventIds, 1]);
+
+      await client.query('COMMIT');
+      return results.length;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error instanceof CompetitionValidationError) {
+        throw error;
+      }
+      throw new Error(`Failed to update competition results: ${error}`);
+    } finally {
+      client.release();
+    }
+  }
+
   /**
    * Save or update all picks for one user in one competition using swimmer IDs.
    */
@@ -550,6 +635,7 @@ export class CompetitionService {
     publicUserId: number,
     competitionId: number,
     picks: UserEventPickInput[],
+    picksStatus: -1 | 1,
   ): Promise<SaveUserPicksResult> {
     const client = await getClient();
 
@@ -565,18 +651,26 @@ export class CompetitionService {
       if (!Array.isArray(picks) || picks.length === 0) {
         throw new CompetitionValidationError('At least one pick is required.');
       }
+      if (picksStatus !== -1 && picksStatus !== 1) {
+        throw new CompetitionValidationError('picksStatus must be -1 or 1.');
+      }
 
       await client.query('BEGIN');
 
-      const competitionResult = await client.query(queryCompetitionInfoUsers.getCompetitionById, [competitionId]);
+      await client.query('SELECT pg_advisory_xact_lock(1463899187, 1)');
+      const competitionResult = await client.query(competitionQueries.lockCompetitionForPicks, [competitionId]);
       if (competitionResult.rows.length === 0) {
         throw new CompetitionValidationError('Competition not found.');
+      }
+      if (competitionResult.rows[0].status !== 'open' || !competitionResult.rows[0].entries_not_closed) {
+        throw new CompetitionValidationError('Entries are closed for this competition.');
       }
       const picksPerEvent = Number(competitionResult.rows[0].picks_per_event ?? 4);
 
       const userCompetitionResult = await client.query(competitionQueries.upsertUserCompetitionEntry, [
         publicUserId,
         competitionId,
+        picksStatus,
       ]);
 
       const userCompetitionId = Number(userCompetitionResult.rows[0]?.user_competition_id ?? 0);
@@ -704,14 +798,11 @@ export class CompetitionService {
    */
   async updateCompetition(id: number, upDateData: CompetitionData, userId: string): Promise<number> {
 
-    // Get client for transaction
-    const client = await getClient();
-
     let competitionId: number = Number.isNaN(id) ? -1 : id;
     const normalizedData = normalizeCompetition(upDateData);
-    validateCompetitionDates(normalizedData.entries_open, normalizedData.starts_on);
     const isCreate = competitionId < 0;
     const competitionDataToPersist = isCreate ? withCreateTemplate(normalizedData) : normalizedData;
+    const client = await getClient();
 
     try {
       // Start transaction

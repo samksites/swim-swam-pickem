@@ -37,7 +37,6 @@ export type LoadedData = {
   id: string;
   daysTitle: string[];
   days: Day[];
-  entriesCloseDate: string;
   startDate: string;
   picksPerEvent: number;
   title: string;
@@ -54,7 +53,6 @@ export type MeetData = {
   id: string;
   daysTitle: string[];
   days: Day[];
-  entriesCloseDate: string;
   startDate: string;
   picksPerEvent: number;
   title: string;
@@ -74,7 +72,6 @@ export type MeetStore = {
     deletedData: Map<string, Set<string>>;
     setMeetData: (data: MeetData) => void;
     updateTitle: (title: string) => void;
-  updateEntriesCloseDate: (date: string) => void;
   updateStartDate: (date: string) => void;
   updatePicksPerEvent: (picksPerEvent: number) => void;
     updateDistance: (distance: string) => void;

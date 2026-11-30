@@ -41,13 +41,6 @@ export const useMeetStore = create<MeetStore>((set) => ({
       })
     ),
 
-  updateEntriesCloseDate: (date: string) =>
-    set(
-      produce((state: MeetStore) => {
-        state.meetData.entriesCloseDate = date;
-      })
-    ),
-
   updateStartDate: (date: string) =>
     set(
       produce((state: MeetStore) => {

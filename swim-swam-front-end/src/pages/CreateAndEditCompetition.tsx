@@ -1,4 +1,4 @@
-import React, { useEffect }  from 'react';
+import React from 'react';
 import SwitchLabel from '@/components/Switch';
 import Card from '@/components/Card';
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -15,18 +15,17 @@ import PlusButton from '@/components/ui/plusButton';
 import BlurBackground from '@/components/ui/blurBackground';
 import { IoClose } from "react-icons/io5";
 import { Combobox } from '@/components/ui/combobox';
-import { DatePicker } from '@/components/ui/datePicker';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import AllEvents from '../components/ui/allEvents';
 import { useMeetStore } from "../stores/useMeetStore";
 import type { CreateCompetitionProps } from "../types/components";
 import { useAlertStore } from '@/stores/useAlertStore';
-import checkCompetitionForSubmit, { convertMeetData, validateCompetitionDates } from '../lib/utils';
+import checkCompetitionForSubmit, { convertMeetData, formatCompetitionStart, validateCompetitionDates } from '../lib/utils';
 import type { MeetData } from '@/types/meet';
 import meetJson from "../data/templateMeet.json";
 import { meetApi } from '@/services/meetApi';
-import type { AdminUserListItem, CompetitionEditorResponse, CompetitionListItem } from '@/services/meetApi';
+import type { AdminUser, AdminUserListItem, CompetitionEditorResponse, CompetitionListItem } from '@/services/meetApi';
 import events from '@/data/events.json';
 import ActivityTracker from '@/components/ActivityTracker';
 import HamburgerMenu from '@/components/ui/hamburgerMenu';
@@ -40,7 +39,13 @@ const areAdminUserListsEqual = (a: AdminUserListItem[], b: AdminUserListItem[]):
     for (let index = 0; index < a.length; index++) {
         const left = a[index];
         const right = b[index];
-        if (left.user_id !== right.user_id || left.username !== right.username || left.admin !== right.admin) {
+        if (
+            left.user_id !== right.user_id ||
+            left.username !== right.username ||
+            left.admin !== right.admin ||
+            left.username_change_locked !== right.username_change_locked ||
+            left.banned !== right.banned
+        ) {
             return false;
         }
     }
@@ -54,6 +59,7 @@ const ManageUsersView: React.FC = () => {
     const [loadError, setLoadError] = React.useState<string>('');
     const [currentPage, setCurrentPage] = React.useState<number>(1);
     const [totalPages, setTotalPages] = React.useState<number>(0);
+    const [editingUserId, setEditingUserId] = React.useState<number | null>(null);
 
     React.useEffect(() => {
         setCurrentPage(1);
@@ -96,6 +102,20 @@ const ManageUsersView: React.FC = () => {
         };
     }, [searchText, currentPage]);
 
+    if (editingUserId !== null) {
+        return (
+            <ManageUserEditView
+                userId={editingUserId}
+                onBack={() => setEditingUserId(null)}
+                onSaved={(updatedUser) => {
+                    setUsers((previous) => previous.map((user) => (
+                        user.user_id === updatedUser.user_id ? updatedUser : user
+                    )));
+                }}
+            />
+        );
+    }
+
     const handlePageChange = (nextPage: number) => {
         const clamped = Math.max(1, Math.min(totalPages, nextPage));
         setCurrentPage((prev) => (prev === clamped ? prev : clamped));
@@ -113,7 +133,12 @@ const ManageUsersView: React.FC = () => {
             <div className='text-xs text-slate-300 whitespace-nowrap'>
                 {user.admin ? 'Admin' : 'Regular user'}
             </div>
-            <Button type='button' variant='outline' className='border-slate-700 bg-slate-800 text-white hover:bg-slate-700 h-8 px-3 text-xs'>
+            <Button
+                type='button'
+                variant='outline'
+                className='cursor-pointer border-slate-700 bg-slate-800 text-white hover:bg-slate-700 h-8 px-3 text-xs'
+                onClick={() => setEditingUserId(user.user_id)}
+            >
                 Edit
             </Button>
         </div>
@@ -191,6 +216,120 @@ const ManageUsersView: React.FC = () => {
         </div>
     );
 };
+
+const ManageUserEditView: React.FC<{
+    userId: number;
+    onBack: () => void;
+    onSaved: (user: AdminUser) => void;
+}> = ({ userId, onBack, onSaved }) => {
+    const [user, setUser] = React.useState<AdminUser | null>(null);
+    const [username, setUsername] = React.useState('');
+    const [usernameChangeLocked, setUsernameChangeLocked] = React.useState(false);
+    const [banned, setBanned] = React.useState(false);
+    const [loadError, setLoadError] = React.useState('');
+    const [saveError, setSaveError] = React.useState('');
+    const [successMessage, setSuccessMessage] = React.useState('');
+    const [isLoading, setIsLoading] = React.useState(true);
+    const [isSaving, setIsSaving] = React.useState(false);
+
+    React.useEffect(() => {
+        if (!ADMIN_USER_ID) {
+            setLoadError('Missing VITE_ADMIN_USER_ID. Set it in swim-swam-front-end/.env.local');
+            setIsLoading(false);
+            return;
+        }
+
+        void meetApi.getUserForEdit(userId, ADMIN_USER_ID)
+            .then((loadedUser) => {
+                setUser(loadedUser);
+                setUsername(loadedUser.username);
+                setUsernameChangeLocked(loadedUser.username_change_locked);
+                setBanned(loadedUser.banned);
+            })
+            .catch((error: unknown) => {
+                setLoadError(error instanceof Error ? error.message : 'Failed to load user');
+            })
+            .finally(() => setIsLoading(false));
+    }, [userId]);
+
+    const handleSave = async () => {
+        if (!user || !ADMIN_USER_ID) return;
+        const trimmedUsername = username.trim();
+        if (!trimmedUsername) {
+            setSaveError('Username is required');
+            return;
+        }
+
+        setSaveError('');
+        setSuccessMessage('');
+        setIsSaving(true);
+        try {
+            const updatedUser = await meetApi.updateUser({
+                user_id: user.user_id,
+                username: trimmedUsername,
+                username_change_locked: usernameChangeLocked,
+                banned,
+            }, ADMIN_USER_ID);
+            setUser(updatedUser);
+            setUsername(updatedUser.username);
+            setUsernameChangeLocked(updatedUser.username_change_locked);
+            setBanned(updatedUser.banned);
+            onSaved(updatedUser);
+            setSuccessMessage('User updated successfully.');
+        } catch (error) {
+            setSaveError(error instanceof Error ? error.message : 'Failed to update user');
+        } finally {
+            setIsSaving(false);
+        }
+    };
+
+    return (
+        <div className='mx-auto flex w-full max-w-2xl flex-col gap-5 px-6 py-8 text-white'>
+            <Button type='button' variant='ghost' className='w-fit cursor-pointer text-slate-200 hover:text-white' onClick={onBack}>
+                ← Back to users
+            </Button>
+            <h2 className='text-2xl font-semibold'>Edit user</h2>
+            {isLoading ? <p className='text-slate-300'>Loading user...</p> : null}
+            {loadError ? <p className='text-red-300'>{loadError}</p> : null}
+            {!isLoading && !loadError && user ? (
+                <div className='rounded-md border border-slate-700 bg-slate-900 p-5'>
+                    <p className='mb-4 text-sm text-slate-400'>{user.email}</p>
+                    <label className='mb-2 block text-sm font-medium' htmlFor='admin-edit-username'>Username</label>
+                    <Input
+                        id='admin-edit-username'
+                        className='border-slate-700 bg-slate-950 text-white'
+                        value={username}
+                        onChange={(event) => setUsername(event.target.value)}
+                        maxLength={30}
+                    />
+                    <label className='mt-5 flex cursor-pointer items-center gap-3 text-sm'>
+                        <input
+                            type='checkbox'
+                            checked={usernameChangeLocked}
+                            onChange={(event) => setUsernameChangeLocked(event.target.checked)}
+                            className='h-4 w-4 cursor-pointer accent-blue-600'
+                        />
+                        Prevent this user from changing their username
+                    </label>
+                    <label className='mt-4 flex cursor-pointer items-center gap-3 text-sm'>
+                        <input
+                            type='checkbox'
+                            checked={banned}
+                            onChange={(event) => setBanned(event.target.checked)}
+                            className='h-4 w-4 cursor-pointer accent-red-600'
+                        />
+                        Ban this user
+                    </label>
+                    {saveError ? <p className='mt-4 text-red-300'>{saveError}</p> : null}
+                    {successMessage ? <p className='mt-4 text-green-300'>{successMessage}</p> : null}
+                    <Button type='button' className='mt-6 cursor-pointer' onClick={() => void handleSave()} disabled={isSaving}>
+                        {isSaving ? 'Saving...' : 'Save changes'}
+                    </Button>
+                </div>
+            ) : null}
+        </div>
+    );
+};
 const PAGE_SIZE = 10;
 type CompetitionFilterStatus = 'incomplete' | 'upcoming' | 'open' | 'current' | 'completed';
 
@@ -200,16 +339,6 @@ const mapCompetitionStatusToCardNumber = (status: CompetitionFilterStatus): numb
     if (status === 'open') return 1;
     if (status === 'current') return 1;
     return 2;
-};
-
-const formatDateLabel = (value?: string): string => {
-    if (!value) return '-';
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) {
-        return value;
-    }
-
-    return parsed.toISOString().slice(0, 10);
 };
 
 const mapCompetitionStatusToMeetStatus = (status: CompetitionFilterStatus): number => {
@@ -259,7 +388,6 @@ const competitionToMeetData = (competition: CompetitionEditorResponse): MeetData
         title: competition.title,
         type: competition.type,
         status: mapCompetitionStatusToMeetStatus(competition.status),
-        entriesCloseDate: competition.entriesCloseDate ?? '',
         startDate: competition.startDate ?? '',
         picksPerEvent: competition.picksPerEvent ?? 4,
         gender: competition.gender,
@@ -290,57 +418,12 @@ const areCompetitionListsEqual = (a: CompetitionListItem[], b: CompetitionListIt
     return true;
 };
 
-const oneYearFromNowIsoDate = (): string => {
-    const date = new Date();
-    date.setFullYear(date.getFullYear() + 1);
-    return date.toISOString().slice(0, 10);
-};
-
-const getValidDateOrDefault = (value: string | undefined): string => {
-    const candidate = String(value ?? '').trim();
-    if (!candidate) {
-        return oneYearFromNowIsoDate();
-    }
-
-    const parsed = new Date(candidate);
-    if (Number.isNaN(parsed.getTime())) {
-        return oneYearFromNowIsoDate();
-    }
-
-    return candidate;
-};
-
-const parseOptionalDate = (value: string): Date | undefined => {
-    const candidate = String(value ?? '').trim();
-    if (!candidate) {
-        return undefined;
-    }
-
-    const parsed = new Date(candidate);
-    return Number.isNaN(parsed.getTime()) ? undefined : parsed;
-};
-
-const MS_IN_DAY = 24 * 60 * 60 * 1000;
-
-const toUtcDateOnly = (value: Date): Date => {
-    return new Date(Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate()));
-};
-
-const addDaysUtc = (value: Date, days: number): Date => {
-    return new Date(value.getTime() + days * MS_IN_DAY);
-};
-
-const formatDateOnly = (value: Date): string => {
-    return value.toISOString().slice(0, 10);
-};
-
 /**
  * Component to create and edit competitions
  * @returns primary content of the page
  */
 const CreateAndEditCompetition: React.FC = () => {
-    const navigate = useNavigate();
-    const [activeTab, setActiveTab] = React.useState<number>(0);
+    const [activeTab, setActiveTab] = React.useState<number>(1);
 
     // This function is used to change the active tab when a tab is clicked
     // It updates the state with the index of the clicked tab
@@ -355,6 +438,8 @@ const CreateAndEditCompetition: React.FC = () => {
         content = <ViewCompetitions />;
     } else if (activeTab === 2) {
         content = <ViewCompetitions liveOnly={true} />;
+    } else if (activeTab === 4) {
+        content = <ViewCompetitions incompleteOnly={true} />;
     } else if (activeTab === 3) {
         content = <ManageUsersView />;
     } else{
@@ -364,27 +449,19 @@ const CreateAndEditCompetition: React.FC = () => {
     return (
         <div className='relative min-h-screen w-full bg-slate-950 text-white'>
             <ActivityTracker />
-            <HamburgerMenu>
-                <Button
-                    type='button'
-                    variant='ghost'
-                    className='justify-start text-white hover:bg-slate-800 cursor-pointer'
-                    onClick={() => navigate('/')}
-                >
-                    Home
-                </Button>
-            </HamburgerMenu>
+            <HamburgerMenu />
 
             <div className='w-full pt-8 px-6 text-center'>
                 <h1 className='text-4xl font-semibold'>Competition management</h1>
             </div>
 
             <div className='flex flex-row justify-center items-center w-full mt-8 mb-4 px-6'>
-                <Tabs defaultValue="editComps" className="w-full max-w-3xl justify-center items-center">
+                <Tabs defaultValue="create" className="w-full max-w-3xl justify-center items-center">
                     <TabsList className='h-auto w-full flex-wrap justify-center gap-1 border border-slate-700 bg-slate-900 p-1'>
-                        <TabsTrigger className={tabsCss} onClick={() => handleTabChange(0)} value="editComps">Edit competitions</TabsTrigger>
                         <TabsTrigger className={tabsCss} onClick={() => handleTabChange(1)} value="create">Create competitions</TabsTrigger>
+                        <TabsTrigger className={tabsCss} onClick={() => handleTabChange(4)} value="editIncomplete">Edit competitions</TabsTrigger>
                         <TabsTrigger className={tabsCss} onClick={() => handleTabChange(2)} value="updateLive">Live competitions</TabsTrigger>
+                        <TabsTrigger className={tabsCss} onClick={() => handleTabChange(0)} value="editComps">Search competitions</TabsTrigger>
                         <TabsTrigger className={tabsCss} onClick={() => handleTabChange(3)} value="password">Manage users</TabsTrigger>
                     </TabsList>
                 </Tabs>
@@ -401,7 +478,8 @@ const CreateAndEditCompetition: React.FC = () => {
 
 
 // ViewCompetitions component to display all the competitions
-const ViewCompetitions: React.FC<{ liveOnly?: boolean }> = ({ liveOnly = false }) => {
+const ViewCompetitions: React.FC<{ liveOnly?: boolean; incompleteOnly?: boolean }> = ({ liveOnly = false, incompleteOnly = false }) => {
+    const navigate = useNavigate();
     const [searchText, setSearchText] = React.useState<string>('');
     const [showActiveCompetitions, setShowActiveCompetitions] = React.useState<boolean>(false);
     const [showOpenCompetitions, setShowOpenCompetitions] = React.useState<boolean>(false);
@@ -423,7 +501,9 @@ const ViewCompetitions: React.FC<{ liveOnly?: boolean }> = ({ liveOnly = false }
 
     React.useEffect(() => {
         const statuses: CompetitionFilterStatus[] = [];
-        if (!liveOnly) {
+        if (incompleteOnly) {
+            statuses.push('incomplete');
+        } else if (!liveOnly) {
             if (showUnfinishedCompetitions) statuses.push('incomplete');
             if (showUpcomingCompetitions) statuses.push('upcoming');
             if (showOpenCompetitions) statuses.push('open');
@@ -481,7 +561,7 @@ const ViewCompetitions: React.FC<{ liveOnly?: boolean }> = ({ liveOnly = false }
         return () => {
             window.clearTimeout(run);
         };
-    }, [searchText, showActiveCompetitions, showOpenCompetitions, showUnfinishedCompetitions, showUpcomingCompetitions, currentPage, liveOnly]);
+    }, [searchText, showActiveCompetitions, showOpenCompetitions, showUnfinishedCompetitions, showUpcomingCompetitions, currentPage, liveOnly, incompleteOnly]);
 
     const closeEditor = () => {
         setIsEditorOpen(false);
@@ -512,19 +592,29 @@ const ViewCompetitions: React.FC<{ liveOnly?: boolean }> = ({ liveOnly = false }
     };
 
     const cards = competitions.map((competition) => (
-        <Card
-            key={competition.comp_id}
-            id={String(competition.comp_id)}
-            title={competition.title}
-            type='editPage'
-            status={mapCompetitionStatusToCardNumber(competition.status)}
-            dates={[
-                ['Starts on:', formatDateLabel(competition.starts_on)],
-                ['Ends on:', formatDateLabel(competition.entries_open)],
-            ]}
-            editable={competition.status === 'incomplete' || competition.status === 'upcoming'}
-            onEditCompetition={handleEditCompetition}
-        />
+        <div key={competition.comp_id} className='flex flex-col items-center gap-2'>
+            <Card
+                id={String(competition.comp_id)}
+                title={competition.title}
+                type='editPage'
+                status={mapCompetitionStatusToCardNumber(competition.status)}
+                dates={[
+                    ['Starts / entries close:', formatCompetitionStart(competition.starts_on)],
+                ]}
+                editable={competition.status === 'incomplete' || competition.status === 'upcoming'}
+                onEditCompetition={handleEditCompetition}
+            />
+            {incompleteOnly ? null : (
+                <Button
+                    type='button'
+                    variant='outline'
+                    className='cursor-pointer border-slate-700 bg-slate-900 text-white hover:bg-slate-800'
+                    onClick={() => navigate(`/adminPage/results/${competition.comp_id}`)}
+                >
+                    Edit
+                </Button>
+            )}
+        </div>
     ));
 
     const handlePageChange = (nextPage: number) => {
@@ -545,7 +635,7 @@ const ViewCompetitions: React.FC<{ liveOnly?: boolean }> = ({ liveOnly = false }
             </div>
            
 
-            {liveOnly ? null : (
+            {liveOnly || incompleteOnly ? null : (
                 <div className='flex flex-row justify-center flex-wrap gap-2 w-full px-6'>
                     <SwitchLabel
                         label='Show active competitions'
@@ -691,15 +781,13 @@ const CompetitionEditorEventSettings: React.FC = () => {
             title: string; // title of the meet
             type: string; // type can be 'scy', 'scm', or 'lcm'
             gender: string; // gender can be 'c', 'w', or 'm'
-            startDate: string; // startDate is a string in the format 'YYYY-MM-DD'
-            entriesCloseDate: string; // entriesCloseDate is a string in the format 'YYYY-MM-DD'
+            startDate: string;
             picksPerEvent: number;
             // add other properties if needed
         };
         updateDistance?: (distance: string) => void;
         updateGender?: (gender: string) => void;
         updateTitle?: (title: string) => void;
-        updateEntriesCloseDate?: (date: string) => void;
         updateStartDate?: (date: string) => void;
         updatePicksPerEvent?: (picksPerEvent: number) => void;
     }
@@ -707,35 +795,12 @@ const CompetitionEditorEventSettings: React.FC = () => {
     const meetTitle: string = useMeetStore((state: MeetStoreState) => state.meetData.title);
     const meetGender: string = useMeetStore((state: MeetStoreState) => state.meetData.gender);
     const meetStartDate: string = useMeetStore((state: MeetStoreState) => state.meetData.startDate);
-    const entriesCloseDate: string = useMeetStore((state: MeetStoreState) => state.meetData.entriesCloseDate);
     const picksPerEvent: number = useMeetStore((state: MeetStoreState) => state.meetData.picksPerEvent);
     const setMeetTitle = useMeetStore((state: MeetStoreState) => state.updateTitle);
     const setMeetDistance = useMeetStore((state: MeetStoreState) => state.updateDistance);
     const setMeetGender = useMeetStore((state: MeetStoreState) => state.updateGender);
-    const setEntriesCloseDate = useMeetStore((state: MeetStoreState) => state.updateEntriesCloseDate);
     const setStartDate = useMeetStore((state: MeetStoreState) => state.updateStartDate);
     const setPicksPerEvent = useMeetStore((state: MeetStoreState) => state.updatePicksPerEvent);
-
-    const todayUtc = toUtcDateOnly(new Date());
-    const minEntriesCloseDate = addDaysUtc(todayUtc, 1);
-    const entriesCloseDateParsed = parseOptionalDate(entriesCloseDate);
-    const normalizedEntriesDate = entriesCloseDateParsed && toUtcDateOnly(entriesCloseDateParsed).getTime() >= minEntriesCloseDate.getTime()
-        ? toUtcDateOnly(entriesCloseDateParsed)
-        : minEntriesCloseDate;
-    const minStartDate = addDaysUtc(normalizedEntriesDate, 1);
-    const meetStartDateParsed = parseOptionalDate(meetStartDate);
-
-    useEffect(() => {
-        const entriesValue = formatDateOnly(normalizedEntriesDate);
-        if (entriesCloseDate !== entriesValue) {
-            setEntriesCloseDate?.(entriesValue);
-        }
-
-        const parsedStartDate = meetStartDateParsed ? toUtcDateOnly(meetStartDateParsed) : undefined;
-        if (!parsedStartDate || parsedStartDate.getTime() < minStartDate.getTime()) {
-            setStartDate?.(formatDateOnly(minStartDate));
-        }
-    }, [entriesCloseDate, meetStartDate, normalizedEntriesDate, minStartDate, meetStartDateParsed, setEntriesCloseDate, setStartDate, meetType]);
 
     return (
         <div className='flex flex-col justify-center items-center w-full h-full'>
@@ -784,11 +849,10 @@ const CompetitionEditorEventSettings: React.FC = () => {
                     action={(value) => setPicksPerEvent?.(Number(value))}
                 />
             </div>
-            <div className='w-[200px]'>
-                <DatePicker txt='Competition entries close date' minDate={minEntriesCloseDate} savedDate={parseOptionalDate(entriesCloseDate)} action={setEntriesCloseDate}/>
-            </div>
-            <div className='w-[200px]'>
-                <DatePicker txt='Competition start date' minDate={minStartDate} savedDate={parseOptionalDate(meetStartDate)} action={setStartDate}/>
+            <div className='flex flex-col items-center gap-2'>
+                <label htmlFor='competition-start' className='text-center font-semibold text-white'>Competition start and entry deadline (Eastern Time)</label>
+                <Input id='competition-start' type='datetime-local' step='60' value={meetStartDate}
+                    onChange={(event) => setStartDate?.(event.target.value)} className='w-auto bg-white text-black' />
             </div>
         </div>
         </div>
@@ -910,8 +974,6 @@ const CompetitionEditor: React.FC<CompetitionEditorProps> = ({onClick }) => {
         const meetDataToSave: MeetData = {
             ...meetData,
             status: nextStatus ?? meetData.status,
-            entriesCloseDate: getValidDateOrDefault(meetData.entriesCloseDate),
-            startDate: getValidDateOrDefault(meetData.startDate),
         };
 
         if (meetData.id === "-1") {
@@ -929,7 +991,7 @@ const CompetitionEditor: React.FC<CompetitionEditorProps> = ({onClick }) => {
                 throw new Error('Missing VITE_ADMIN_USER_ID. Set it in swim-swam-front-end/.env.local');
             }
 
-            const dateValidation = validateCompetitionDates(meetData.entriesCloseDate, meetData.startDate);
+            const dateValidation = validateCompetitionDates(meetData.startDate);
             if (!dateValidation.valid) {
                 setAlert?.({
                     show: true,
@@ -963,7 +1025,7 @@ const CompetitionEditor: React.FC<CompetitionEditorProps> = ({onClick }) => {
             }
 
             const currentMeetData = useMeetStore.getState().meetData;
-            const dateValidation = validateCompetitionDates(currentMeetData.entriesCloseDate, currentMeetData.startDate);
+            const dateValidation = validateCompetitionDates(currentMeetData.startDate);
             const submitValidation = checkCompetitionForSubmit(currentMeetData);
             if (!dateValidation.valid || !submitValidation.valid) {
                 setAlert?.({
@@ -1022,7 +1084,7 @@ const CompetitionEditor: React.FC<CompetitionEditorProps> = ({onClick }) => {
     const handleSubmitCompetition = () => {
         const meetData = useMeetStore.getState().meetData;
 
-        const dateValidation = validateCompetitionDates(meetData.entriesCloseDate, meetData.startDate);
+        const dateValidation = validateCompetitionDates(meetData.startDate);
         if (!dateValidation.valid) {
             setAlert?.({
                 show: true,

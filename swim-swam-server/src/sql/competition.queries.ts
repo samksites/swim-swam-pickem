@@ -157,7 +157,10 @@ export const competitionQueries = {
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
     ON CONFLICT (comp_id) DO UPDATE SET
       title = EXCLUDED.title,
-      entries_open = EXCLUDED.entries_open,
+      entries_open = CASE
+        WHEN Competitions.status = 'incomplete' AND EXCLUDED.status = 'open' THEN CURRENT_TIMESTAMP
+        ELSE Competitions.entries_open
+      END,
       status = EXCLUDED.status,
       starts_on = EXCLUDED.starts_on,
       gender = EXCLUDED.gender,
@@ -202,13 +205,156 @@ export const competitionQueries = {
       swimmer_time = EXCLUDED.swimmer_time,
       place_finish = EXCLUDED.place_finish;
   `,
+  updateCompetitionSwimmerPlace: `
+    UPDATE Swimmers s
+    SET place_finish = $3
+    FROM CompetitionEvent e
+    JOIN CompetitionDays d ON d.day_id = e.day_id
+    WHERE s.swimmer_id = $1
+      AND s.event_id = $2
+      AND e.event_id = $2
+      AND s.event_id = e.event_id
+      AND d.comp_id = $4
+    RETURNING s.swimmer_id;
+  `,
+  getResultsByCompetition: `
+    SELECT
+      event_id,
+      result_1, swimmer_id_1,
+      result_2, swimmer_id_2,
+      result_3, swimmer_id_3,
+      result_4, swimmer_id_4
+    FROM Results
+    WHERE competition_id = $1;
+  `,
+  upsertCompetitionResults: `
+    INSERT INTO Results (
+      competition_id, event_id,
+      result_1, swimmer_id_1,
+      result_2, swimmer_id_2,
+      result_3, swimmer_id_3,
+      result_4, swimmer_id_4
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    ON CONFLICT (competition_id, event_id) DO UPDATE SET
+      result_1 = EXCLUDED.result_1,
+      swimmer_id_1 = EXCLUDED.swimmer_id_1,
+      result_2 = EXCLUDED.result_2,
+      swimmer_id_2 = EXCLUDED.swimmer_id_2,
+      result_3 = EXCLUDED.result_3,
+      swimmer_id_3 = EXCLUDED.swimmer_id_3,
+      result_4 = EXCLUDED.result_4,
+      swimmer_id_4 = EXCLUDED.swimmer_id_4;
+  `,
+  recalculateCompetitionScores: `
+    UPDATE UserCompetitions uc
+    SET total_score = COALESCE((
+      SELECT SUM(
+        CASE
+          WHEN prediction.predicted_place = actual.result_place THEN 3
+          ELSE 1
+        END
+      )::int
+      FROM Picks p
+      JOIN Results r
+        ON r.competition_id = uc.comp_id
+        AND r.event_id = p.event_id
+      CROSS JOIN LATERAL (
+        VALUES
+          (p.predicted_winner_id, 1),
+          (p.predicted_second_id, 2),
+          (p.predicted_third_id, 3),
+          (p.predicted_fourth_id, 4)
+      ) AS prediction(swimmer_id, predicted_place)
+      JOIN LATERAL (
+        VALUES
+          (r.swimmer_id_1, r.result_1),
+          (r.swimmer_id_2, r.result_2),
+          (r.swimmer_id_3, r.result_3),
+          (r.swimmer_id_4, r.result_4)
+      ) AS actual(swimmer_id, result_place)
+        ON actual.swimmer_id = prediction.swimmer_id
+      WHERE p.user_competition_id = uc.user_competition_id
+        AND prediction.swimmer_id IS NOT NULL
+    ), 0)
+    WHERE uc.comp_id = $1
+    RETURNING uc.user_competition_id;
+  `,
+
+  // Adds ($3 = 1) or removes ($3 = -1) the points the stored results of the given events award.
+  adjustScoresForEvents: `
+    UPDATE UserCompetitions uc
+    SET total_score = uc.total_score + $3::int * delta.points
+    FROM (
+      SELECT p.user_competition_id,
+        SUM(CASE WHEN prediction.predicted_place = actual.result_place THEN 3 ELSE 1 END)::int AS points
+      FROM Picks p
+      JOIN Results r
+        ON r.competition_id = $1
+        AND r.event_id = p.event_id
+      CROSS JOIN LATERAL (
+        VALUES
+          (p.predicted_winner_id, 1),
+          (p.predicted_second_id, 2),
+          (p.predicted_third_id, 3),
+          (p.predicted_fourth_id, 4)
+      ) AS prediction(swimmer_id, predicted_place)
+      JOIN LATERAL (
+        VALUES
+          (r.swimmer_id_1, r.result_1),
+          (r.swimmer_id_2, r.result_2),
+          (r.swimmer_id_3, r.result_3),
+          (r.swimmer_id_4, r.result_4)
+      ) AS actual(swimmer_id, result_place)
+        ON actual.swimmer_id = prediction.swimmer_id
+      WHERE r.event_id = ANY($2::int[])
+        AND prediction.swimmer_id IS NOT NULL
+      GROUP BY p.user_competition_id
+    ) delta
+    WHERE uc.user_competition_id = delta.user_competition_id
+      AND uc.comp_id = $1;
+  `,
+
+  // Events that still need results: fewer saved places than min(picks per event, swimmers in the event).
+  getIncompleteResultEvents: `
+    SELECT e.event_id
+    FROM CompetitionEvent e
+    JOIN CompetitionDays d ON d.day_id = e.day_id
+    JOIN Competitions c ON c.comp_id = d.comp_id
+    LEFT JOIN Results r ON r.competition_id = d.comp_id AND r.event_id = e.event_id
+    WHERE d.comp_id = $1
+      AND (
+        SELECT COUNT(*) FROM Swimmers s WHERE s.event_id = e.event_id
+      ) > 0
+      AND (
+        (r.swimmer_id_1 IS NOT NULL)::int + (r.swimmer_id_2 IS NOT NULL)::int +
+        (r.swimmer_id_3 IS NOT NULL)::int + (r.swimmer_id_4 IS NOT NULL)::int
+      ) < LEAST(
+        COALESCE(c.picks_per_event, 4),
+        (SELECT COUNT(*) FROM Swimmers s WHERE s.event_id = e.event_id)
+      );
+  `,
+
+  completeCompetition: `
+    UPDATE Competitions SET status = 'completed' WHERE comp_id = $1 RETURNING comp_id;
+  `,
 
   upsertUserCompetitionEntry: `
-    INSERT INTO UserCompetitions (public_user_id, comp_id, entry_date)
-    VALUES ($1, $2, CURRENT_TIMESTAMP)
+    INSERT INTO UserCompetitions (public_user_id, comp_id, entry_date, picks_status)
+    VALUES ($1, $2, CURRENT_TIMESTAMP, $3)
     ON CONFLICT (public_user_id, comp_id) DO UPDATE SET
-      entry_date = CURRENT_TIMESTAMP
+      entry_date = CURRENT_TIMESTAMP,
+      picks_status = EXCLUDED.picks_status
     RETURNING user_competition_id;
+  `,
+
+  lockCompetitionForPicks: `
+    WITH locked_competition AS MATERIALIZED (
+      SELECT picks_per_event, status, starts_on
+      FROM competitions WHERE comp_id = $1 FOR UPDATE
+    )
+    SELECT picks_per_event, status, starts_on > clock_timestamp() AS entries_not_closed
+    FROM locked_competition;
   `,
 
   upsertPickBySwimmerIds: `
@@ -269,6 +415,20 @@ export const competitionQueries = {
     ORDER BY c.starts_on DESC;
   `,
 
+  getOpenCompetitionsEnteredByUser: `
+    SELECT
+      c.comp_id,
+      c.title,
+      c.status,
+      c.starts_on,
+      uc.picks_status
+    FROM UserCompetitions uc
+    JOIN Competitions c ON c.comp_id = uc.comp_id
+    WHERE uc.public_user_id = $1
+      AND c.status = 'open'
+    ORDER BY c.starts_on ASC;
+  `,
+
   deleteMissingSwimmersForCompetition: `
     DELETE FROM Swimmers s
     USING CompetitionEvent e, CompetitionDays d
@@ -308,4 +468,3 @@ export const competitionQueries = {
   `,
 
 };
-
